@@ -1,8 +1,10 @@
 token_apify*.txt
 datos/
+datos_ar/
 prospectos/
 mails/
 resultados/
+resultados_ar/
 __pycache__/
 /API
 /Personal

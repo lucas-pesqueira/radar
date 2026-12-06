@@ -36,7 +36,14 @@ except (AttributeError, ValueError):
     pass
 
 SALIDA = BASE / "prospectos"                 # el repo privado (radar-datos)
-DIR = SALIDA / "prospeccion"
+AR = C.PAIS == "ar"                          # RADAR_PAIS=ar: restaurantes de Argentina, carpetas propias
+DIR = SALIDA / ("prospeccion_ar" if AR else "prospeccion")
+NOMBRE_LISTA = "prospectos_ar.csv" if AR else "prospectos_todos.csv"
+
+
+def lista_csv():
+    return SALIDA / NOMBRE_LISTA
+PREFIJO_NUEVOS = "prospectos_ar_nuevos_" if AR else "prospectos_nuevos_"
 CRUDO_P = DIR / "crudo"                      # una zona por archivo, comprimido (.json.gz)
 CRUDO = DIR / "estudio"                      # lo que se bajó en el estudio de nichos (también sirve)
 ZONAS = DIR / "zonas.json"
@@ -172,8 +179,13 @@ def cuentas_apify():
     return Cuentas(tokens(), fabrica=lambda t: Apify(t))
 
 
+APIFY_TOPE_MINIMO = 0.50                 # Apify no deja arrancar una corrida con un tope menor
+
+
 def tope_zona():
-    return costo_zona() * 1.1
+    """Lo que se reserva en Apify por zona: el peor caso con margen, nunca menos del mínimo de Apify.
+    Apify cobra solo lo que se usa (en Argentina, con un rubro, unos USD 0,17 por zona)."""
+    return max(APIFY_TOPE_MINIMO, costo_zona() * 1.1)
 
 
 def zonas_que_alcanzan(cuentas):
@@ -217,9 +229,15 @@ def cmd_estimar(cuentas=None):
 
 def stock_disponible():
     """A sin contactar y sin vencer en la lista actual (lo mismo que cuenta la campaña)."""
+    if AR:                                   # todavía no hay campaña en Argentina: cuenta los A de la lista
+        import csv
+        if not lista_csv().exists():
+            return 0
+        with lista_csv().open(encoding="utf-8-sig") as f:
+            return sum(1 for r in csv.DictReader(f) if r.get("prioridad") == "A")
     import campana as K
     import control as X
-    csv_lista = SALIDA / "prospectos_todos.csv"
+    csv_lista = lista_csv()
     if not csv_lista.exists():
         return 0
     registro = leer_json(SALIDA / "campana" / "registro.json", {})
@@ -272,7 +290,7 @@ def cmd_buscar(confirmar=True, max_zonas=None, forzar=False):
     if n == 0 and not en_curso:
         return 0
     print(f"\nVoy a revisar hasta {min(len(cola), n + len(en_curso))} zonas "
-          f"(cada una cuesta entre USD 0,50 y {costo_zona():.2f}).")
+          f"(cada una cuesta como máximo USD {costo_zona():.2f}; Apify reserva USD {tope_zona():.2f} y cobra lo usado).")
     if confirmar and input("¿Arranco? (s/n) ").strip().lower() not in ("s", "si", "sí", "y"):
         sys.exit("Cancelado. No se gastó nada.")
 
@@ -367,8 +385,8 @@ def subir(mensaje):
     """Sube el avance de la prospección. Si mientras tanto el envío automático subió algo, lo trae y reintenta."""
     if not _usa_git():
         return True
-    rutas = [x for x in ("prospeccion", "prospectos_todos.csv") if (SALIDA / x).exists()]
-    rutas += [p.name for p in SALIDA.glob("prospectos_nuevos_*.csv")]
+    rutas = [x for x in (DIR.name, NOMBRE_LISTA) if (SALIDA / x).exists()]
+    rutas += [p.name for p in SALIDA.glob(f"{PREFIJO_NUEVOS}*.csv")]
     if not rutas:
         return True
     _git("add", "-A", "--", *rutas)
@@ -534,6 +552,29 @@ COLUMNAS = [
 ]
 
 
+# En Argentina el contacto principal es WhatsApp: la lista lleva el link y queda también quien no tiene mail.
+COLUMNAS_AR = COLUMNAS[:7] + ["whatsapp", "instagram"] + COLUMNAS[7:]
+
+
+def whatsapp(telefono):
+    """Link wa.me con formato de celular argentino (+54 9 área número). Google suele mostrar los celulares
+    sin el 9; si el número no tiene WhatsApp, la página de WhatsApp lo avisa. "" si no es de Argentina."""
+    d = re.sub(r"\D", "", str(telefono or ""))
+    if not d.startswith("54") or len(d) < 11:
+        return ""
+    resto = d[2:]
+    if resto.startswith("9"):
+        resto = resto[1:]
+    if resto.startswith("0"):
+        resto = resto[1:]
+    return f"https://wa.me/549{resto}"
+
+
+def instagram(web):
+    w = str(web or "")
+    return w if "instagram.com" in w.lower() else ""
+
+
 def si_no(x):
     return "" if x is None else ("si" if x else "no")
 
@@ -605,13 +646,24 @@ def cmd_lista():
     guardar_json(MX, mx)
     validos = [n for n in con_mail if mx.get(n["email"].split("@")[1]) is not False]
     print(f"Con mail: {len(con_mail)} | con mail que puede recibir: {len(validos)}")
+    if AR:
+        # En Argentina también quedan los que tienen teléfono (WhatsApp), aunque no tengan mail.
+        for n in cand:
+            if n["email"] and mx.get(n["email"].split("@")[1]) is False:
+                n["email"] = None
+            n["whatsapp"] = whatsapp(n.get("telefono"))
+            n["instagram"] = instagram(n.get("web"))
+        validos = [n for n in cand if n["email"] or n["whatsapp"]]
+        print(f"Con WhatsApp posible o mail: {len(validos)} "
+              f"(con WhatsApp: {sum(1 for n in validos if n['whatsapp'])})")
 
     # Un mail por negocio, aunque aparezca en dos rubros o zonas.
     vistos, filas = set(), []
     hoy = datetime.now().strftime("%Y-%m-%d")
     exportados = leer_json(EXPORTADOS, {})
     for n in sorted(validos, key=lambda n: (-int(n["prospecto_calificado"]), -n["puntaje"])):
-        e = n["email"].lower()
+        # La clave del negocio: el mail (en Argentina, si no tiene, el WhatsApp).
+        e = (n["email"] or "").lower() or n.get("whatsapp") or ""
         if e in vistos:
             continue
         vistos.add(e)
@@ -637,7 +689,7 @@ def cmd_lista():
             "prioridad": "C" if n.pop("_c") else (
                 "A" if n["prospecto_calificado"] and (n["tasa_respuesta"] is None
                                                       or n["tasa_respuesta"] < C.PROSP_TASA_MAX_A) else "B"),
-            "email_tipo": tipo_email(e, n["dominio"]),
+            "email_tipo": tipo_email(n["email"], n["dominio"]) if n["email"] else "",
             "en_espanol": es_espanol(textos),
             "zona_completa": n["zona"],
             "zona": "" if n["zona"] == "estudio" else n["zona"].split(",")[0],
@@ -652,15 +704,17 @@ def cmd_lista():
     filas = [f for f in filas if f["prioridad"] in C.PROSP_PRIORIDADES
              and (f["prioridad"] != "B" or f.get("negativa_sin_resp") in (True, "si"))]
     guardar_json(RENDIMIENTO, rendimiento(negocios, todas))
-    nuevos = [f for f in filas if f["email"].lower() not in exportados]
+    def clave_negocio(f):
+        return (f.get("email") or "").lower() or f.get("whatsapp") or ""
+    nuevos = [f for f in filas if clave_negocio(f) not in exportados]
     for f in nuevos:
-        exportados[f["email"].lower()] = hoy
+        exportados[clave_negocio(f)] = hoy
     guardar_json(EXPORTADOS, exportados)
 
     SALIDA.mkdir(exist_ok=True)
-    escribir_csv(SALIDA / "prospectos_todos.csv", filas, COLUMNAS)
+    escribir_csv(lista_csv(), filas, COLUMNAS_AR if AR else COLUMNAS)
     if nuevos:
-        escribir_csv(SALIDA / f"prospectos_nuevos_{hoy}.csv", nuevos, COLUMNAS)
+        escribir_csv(SALIDA / f"{PREFIJO_NUEVOS}{hoy}.csv", nuevos, COLUMNAS_AR if AR else COLUMNAS)
 
     print(f"\n{'Rubro':<32}{'A':>5}{'B':>5}{'C':>5}{'En lista':>10}")
     for r in C.PROSP_RUBROS:

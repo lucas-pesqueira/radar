@@ -35,6 +35,7 @@ from email.utils import getaddresses
 import requests
 
 import bandeja as B
+import config as C
 import campana as K
 import control as X
 from estudio import BASE
@@ -283,6 +284,9 @@ def subir(enviados, dia, marcas=(), vistos=()):
 
 
 def main():
+    if C.PAIS == "ar":
+        sys.exit("RADAR_PAIS=ar es solo para la prospección de Argentina: la campaña de EEUU no corre así.\n"
+                 "Sacala con: Remove-Item Env:RADAR_PAIS")
     prueba = "--prueba" in sys.argv
     try:
         if "--probar" in sys.argv:

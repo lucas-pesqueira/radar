@@ -1,5 +1,6 @@
 """Tests de la prospección: emails.py, analisis.py y prospectar.py (datos inventados, sin red)."""
 import csv
+import sys
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -979,3 +980,62 @@ def test_el_dato_mas_nuevo_gana(tmp_path, monkeypatch):
     P.guardar_json(P.archivo_zona("aa", "a1"), {"ciudad": "aa", "zona": "a1", "fecha": hace(1), "items": []})
     P.guardar_json(P.archivo_zona("aa", "a2"), {"ciudad": "aa", "zona": "a2", "fecha": hace(30), "items": []})
     assert [b.get("zona") for _, b in P.cargar_bloques()] == ["a1", "a2", "estudio"]
+
+
+# --- Argentina (02/12/2026) -----------------------------------------------------
+def test_whatsapp_formato_celular_argentino():
+    assert P.whatsapp("+54 11 4567-8901") == "https://wa.me/5491145678901"
+    assert P.whatsapp("+54 9 351 456-7890") == "https://wa.me/5493514567890"
+    assert P.whatsapp("+54 0351 456-7890") == "https://wa.me/5493514567890"
+    assert P.whatsapp("+1 404-555-0100") == "" and P.whatsapp("") == "" and P.whatsapp(None) == ""
+
+
+def test_instagram():
+    assert P.instagram("https://www.instagram.com/pizzeria_x/") == "https://www.instagram.com/pizzeria_x/"
+    assert P.instagram("https://pizzeria-x.com.ar") == ""
+
+
+def test_lista_argentina_incluye_whatsapp_sin_mail(lista, monkeypatch):
+    """En modo Argentina queda también el que no tiene mail pero sí teléfono, con su link de WhatsApp."""
+    monkeypatch.setattr(P, "AR", True)
+    monkeypatch.setattr(P, "NOMBRE_LISTA", "prospectos_ar.csv")
+    items = [
+        lugar("Parrilla Sin Mail", "https://www.instagram.com/parrilla_x/", phone="+54 11 4567-8901"),
+        lugar("Pizzeria Con Mail", "pizzeria-x.com.ar", phone="+54 351 456-7890"),
+        lugar("Sin Nada", None),
+    ]
+    mails = {"pizzeria-x.com.ar": {"estado": "ok", "email": "hola@pizzeria-x.com.ar",
+                                   "emails": ["hola@pizzeria-x.com.ar"]}}
+    P.guardar_json(P.CRUDO_P / "atlanta__midtown.json.gz",
+                   {"ciudad": "atlanta", "zona": "Palermo, CABA", "fecha": AHORA.isoformat(), "items": items})
+    import emails as EM
+    monkeypatch.setattr(EM, "buscar_todos", lambda webs, previos, avanzar=None: {**previos, **mails})
+    monkeypatch.setattr(EM, "chequear_mx", lambda doms, previos: {d: True for d in doms})
+    filas, nuevos = P.cmd_lista()
+    with open(P.SALIDA / "prospectos_ar.csv", encoding="utf-8-sig") as f:
+        por = {r["nombre"]: r for r in csv.DictReader(f)}
+    assert set(por) == {"Parrilla Sin Mail", "Pizzeria Con Mail"}
+    assert por["Parrilla Sin Mail"]["whatsapp"] == "https://wa.me/5491145678901"
+    assert por["Parrilla Sin Mail"]["email"] == "" and por["Parrilla Sin Mail"]["prioridad"] == "A"
+    assert por["Parrilla Sin Mail"]["instagram"].startswith("https://www.instagram.com/")
+    assert por["Pizzeria Con Mail"]["email"] == "hola@pizzeria-x.com.ar"
+    assert len(nuevos) == 2
+    _, nuevos2 = P.cmd_lista()
+    assert nuevos2 == []                                   # la segunda vez no son nuevos
+    assert not (P.SALIDA / "prospectos_todos.csv").exists()   # no toca la lista de EEUU
+
+
+def test_la_campana_no_corre_en_modo_argentina(monkeypatch):
+    import campana as K
+    monkeypatch.setattr(K.C, "PAIS", "ar")
+    monkeypatch.setattr(sys, "argv", ["campana.py", "tanda"])
+    with pytest.raises(SystemExit) as e:
+        K.main()
+    assert "Argentina" in str(e.value)
+
+
+def test_tope_de_zona_nunca_menor_al_minimo_de_apify(monkeypatch):
+    monkeypatch.setattr(P.C, "PROSP_RUBROS", ["restaurantes"])          # una zona chica (Argentina)
+    assert P.costo_zona() < 0.5 and P.tope_zona() == 0.5
+    monkeypatch.setattr(P.C, "PROSP_RUBROS", ["administradoras", "mudanzas", "restaurantes", "unas"])
+    assert P.tope_zona() == P.costo_zona() * 1.1 > 0.5

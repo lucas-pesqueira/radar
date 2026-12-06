@@ -4,6 +4,9 @@ Todo lo que se puede ajustar sin tocar el resto del código está acá:
 rubros, ciudades, tamaño de la muestra, precios de Apify y umbrales.
 """
 
+import os
+
+
 # ---------------------------------------------------------------------------
 # Rubros a comparar
 # ---------------------------------------------------------------------------
@@ -193,6 +196,12 @@ MARCAS_POR_RUBRO = {
         "chipotle", "whataburger", "sonic drive-in", "jack in the box", "in-n-out",
         "cheesecake factory", "p.f. chang", "red robin", "five guys", "panera", "starbucks",
         "sugarfish",
+        # cadenas de Argentina (02/12/2026)
+        "cafe martinez", "café martínez", "havanna", "mostaza", "el club de la milanesa", "kentucky",
+        "la parolaccia", "tostado", "bonafide", "le pain quotidien", "kansas", "il gatto", "rapanui",
+        "freddo", "grido", "lucciano's", "chungo", "la panera rosa", "big pons", "sushi pop", "dandy",
+        "almacén de pizzas", "almacen de pizzas", "1810 empanadas", "la continental", "temple bar",
+        "green eat", "café de la plaza", "starbucks coffee", "pertutti", "la farola",
     ],
 }
 MARCAS_GENERALES = ["home depot", "lowe's", "lowes"]          # valen para cualquier rubro
@@ -470,7 +479,17 @@ CIUDADES_PROSP = {
     "austin": {"nombre": "Austin, TX"},
     "las_vegas": {"nombre": "Las Vegas, NV"},
 }
-TODAS_CIUDADES = {**CIUDADES_PROSP, **CIUDADES}
+# Estudio de Argentina (02/12/2026): mismo estudio de nichos, con RADAR_PAIS=ar. Usa sus propias carpetas
+# (datos_ar/, resultados_ar/) y no toca nada de EEUU. Búsquedas y categorías en inglés, igual que EEUU,
+# para que funcionen los mismos filtros de rubro.
+CIUDADES_AR = {
+    "caba": {"nombre": "CABA", "ubicacion": "Ciudad Autónoma de Buenos Aires, Argentina"},
+    "cordoba": {"nombre": "Córdoba", "ubicacion": "Córdoba, Córdoba, Argentina"},
+    "rosario": {"nombre": "Rosario", "ubicacion": "Rosario, Santa Fe, Argentina"},
+}
+NEGOCIOS_POR_BUSQUEDA_AR = 10    # 30 negocios por rubro entre las 3 ciudades (12 rubros: USD 3,60 como máximo)
+
+TODAS_CIUDADES = {**CIUDADES_PROSP, **CIUDADES, **CIUDADES_AR}
 
 # Qué prioridades quedan en la lista. Desde el 20/11/2026 solo A (lo más exigente);
 # si salen muy pocos, se puede sumar "B" (y en prospectar se guardan solo los B con negativa).
@@ -601,3 +620,24 @@ FRENO_BAJAS_DIA = 2              # más de 2 bajas en un mismo día -> se frenan
 ALERTA_STOCK_AB = 150            # avisar cuando queden menos prospectos A/B sin contactar
 ALERTA_CREDITO_DIAS = 5          # avisar cuando el crédito de Apify alcance para menos tandas
 ALERTA_TANDA_MIN = 15            # avisar si una tanda sale con menos primeros mails que esto
+
+
+# ---------------------------------------------------------------------------
+# Argentina (02/12/2026): RADAR_PAIS=ar corre la prospección de restaurantes de CABA y Córdoba,
+# con carpetas y lista propias (prospectos/prospeccion_ar/, prospectos/prospectos_ar.csv). El contacto
+# es por WhatsApp (a mano, con link wa.me) o por mail si tiene. La campaña de EEUU no corre en este modo.
+# ---------------------------------------------------------------------------
+PAIS = os.environ.get("RADAR_PAIS", "us").strip().lower()
+PROSP_ZONAS_AR = {
+    "caba": [f"{b}, Ciudad Autónoma de Buenos Aires, Argentina" for b in [
+        "Palermo", "Villa Crespo", "Colegiales", "Belgrano", "Recoleta", "Chacarita", "Núñez",
+        "Villa Urquiza", "Caballito", "Almagro", "San Telmo", "Saavedra", "Coghlan", "Boedo",
+        "Villa Devoto", "Flores", "Balvanera", "Retiro", "San Nicolás", "Puerto Madero"]],
+    "cordoba": [f"{b}, Córdoba, Argentina" for b in [
+        "Nueva Córdoba", "Güemes", "Centro", "General Paz", "Cerro de las Rosas", "Alta Córdoba",
+        "Barrio Jardín", "Argüello", "Villa Belgrano", "Alberdi"]],
+}
+PROSP_RUBROS_AR = ["restaurantes"]
+if PAIS == "ar":
+    PROSP_ZONAS = PROSP_ZONAS_AR
+    PROSP_RUBROS = PROSP_RUBROS_AR

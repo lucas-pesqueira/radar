@@ -6,6 +6,9 @@ Uso (desde esta carpeta):
     py estudio.py emails       busca el mail público en la web de cada negocio (gratis)
     py estudio.py analizar     arma las tablas y el reporte (gratis, se puede repetir)
     py estudio.py todo         descargar + emails + analizar
+
+Argentina (CABA, Córdoba y Rosario, con carpetas propias datos_ar/ y resultados_ar/):
+    $env:RADAR_PAIS="ar"; py estudio.py estimar; Remove-Item Env:RADAR_PAIS
 """
 
 import csv
@@ -20,7 +23,7 @@ from pathlib import Path
 
 import config as C
 from analisis import construir_negocios, resumir
-from apify import Apify, ErrorApify
+from apify import Apify, Cuentas, ErrorApify
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -28,11 +31,17 @@ except (AttributeError, ValueError):
     pass
 
 BASE = Path(__file__).resolve().parent
-CRUDO = BASE / "datos" / "crudo"
-ESTADO = BASE / "datos" / "corridas.json"
-EMAILS = BASE / "datos" / "emails.json"
+# RADAR_PAIS=ar corre el mismo estudio en ciudades de Argentina, con carpetas propias.
+PAIS = os.environ.get("RADAR_PAIS", "us").strip().lower()
+AR = PAIS == "ar"
+SUFIJO = "_ar" if AR else ""
+CIUDADES = C.CIUDADES_AR if AR else C.CIUDADES
+NEGOCIOS_POR_BUSQUEDA = C.NEGOCIOS_POR_BUSQUEDA_AR if AR else C.NEGOCIOS_POR_BUSQUEDA
+CRUDO = BASE / f"datos{SUFIJO}" / "crudo"
+ESTADO = BASE / f"datos{SUFIJO}" / "corridas.json"
+EMAILS = BASE / f"datos{SUFIJO}" / "emails.json"
 TOKEN = BASE / "token_apify.txt"
-RESULTADOS = BASE / "resultados"
+RESULTADOS = BASE / f"resultados{SUFIJO}"
 
 
 # ---------------------------------------------------------------------------
@@ -108,8 +117,8 @@ def token():
 def entrada_apify(ciudad):
     return {
         "searchStringsArray": [r["busqueda"] for r in C.RUBROS.values()],
-        "locationQuery": C.CIUDADES[ciudad]["ubicacion"],
-        "maxCrawledPlacesPerSearch": C.NEGOCIOS_POR_BUSQUEDA,
+        "locationQuery": CIUDADES[ciudad]["ubicacion"],
+        "maxCrawledPlacesPerSearch": NEGOCIOS_POR_BUSQUEDA,
         "language": "en",
         "maxReviews": C.RESENAS_POR_NEGOCIO,
         "reviewsSort": "newest",
@@ -123,25 +132,36 @@ def entrada_apify(ciudad):
 
 def costo_ciudad():
     """Peor caso en USD para una ciudad: todos los negocios con todas sus reseñas."""
-    lugares = len(C.RUBROS) * C.NEGOCIOS_POR_BUSQUEDA
+    lugares = len(C.RUBROS) * NEGOCIOS_POR_BUSQUEDA
     pr = C.PRECIOS
     return (pr["inicio"] + lugares * (pr["lugar"] + pr["detalle"])
             + lugares * C.RESENAS_POR_NEGOCIO * pr["resena"])
 
 
-def cmd_estimar(api=None):
-    lugares = len(C.RUBROS) * C.NEGOCIOS_POR_BUSQUEDA
-    pendientes = [c for c in C.CIUDADES if not (CRUDO / f"{c}.json").exists()]
+def cuentas_apify():
+    """Todas las cuentas de Apify con crédito (token_apify.txt, token_apify1.txt...), o None si no hay tokens."""
+    lista = tokens()
+    return Cuentas(lista, fabrica=lambda t: Apify(t)) if lista else None
+
+
+def cmd_estimar(api=None, cuentas=None):
+    lugares = len(C.RUBROS) * NEGOCIOS_POR_BUSQUEDA
+    pendientes = [c for c in CIUDADES if not (CRUDO / f"{c}.json").exists()]
     por_ciudad = costo_ciudad()
     total = por_ciudad * len(pendientes)
-    print(f"Rubros: {len(C.RUBROS)} | Ciudades: {len(C.CIUDADES)} | "
-          f"{C.NEGOCIOS_POR_BUSQUEDA} negocios por rubro y ciudad | {C.RESENAS_POR_NEGOCIO} reseñas por negocio")
+    print(f"Rubros: {len(C.RUBROS)} | Ciudades: {len(CIUDADES)} | "
+          f"{NEGOCIOS_POR_BUSQUEDA} negocios por rubro y ciudad | {C.RESENAS_POR_NEGOCIO} reseñas por negocio")
     print(f"Por ciudad: hasta {lugares} negocios y {lugares * C.RESENAS_POR_NEGOCIO} reseñas, "
           f"como máximo USD {por_ciudad:.2f}")
-    if len(pendientes) < len(C.CIUDADES):
-        print(f"Ya descargadas: {', '.join(c for c in C.CIUDADES if c not in pendientes)} (no se vuelven a pagar)")
+    if len(pendientes) < len(CIUDADES):
+        print(f"Ya descargadas: {', '.join(c for c in CIUDADES if c not in pendientes)} (no se vuelven a pagar)")
     print(f"Falta descargar: {len(pendientes)} ciudades -> como máximo USD {total:.2f}")
     print("(Es el peor caso: si un negocio tiene menos reseñas, cuesta menos.)")
+    if cuentas is not None:
+        libre = cuentas.libre_total()
+        print(f"Crédito libre de Apify entre tus {len(cuentas.cuentas)} cuentas: USD {libre:.2f} "
+              f"(cada ciudad tiene que entrar en una sola cuenta: USD {por_ciudad * 1.1:.2f})")
+        return total, libre
     if api:
         usado, maximo = api.credito()
         if usado is not None and maximo:
@@ -155,8 +175,10 @@ def cmd_estimar(api=None):
 # Descarga
 # ---------------------------------------------------------------------------
 def cmd_descargar(confirmar=True):
-    api = Apify(token())
-    total, libre = cmd_estimar(api)
+    cuentas = cuentas_apify()
+    if cuentas is None or not cuentas.cuentas:
+        cuentas = Cuentas([token()], fabrica=lambda t: Apify(t))
+    total, libre = cmd_estimar(cuentas=cuentas)
     if total == 0:
         print("\nTodo descargado. Seguí con: py estudio.py analizar")
         return
@@ -168,21 +190,28 @@ def cmd_descargar(confirmar=True):
         sys.exit("Cancelado. No se gastó nada.")
 
     estado = leer_json(ESTADO, {})
-    for ciudad in C.CIUDADES:
+    for ciudad in CIUDADES:
         destino = CRUDO / f"{ciudad}.json"
         if destino.exists():
             continue
-        nombre = C.CIUDADES[ciudad]["nombre"]
+        nombre = CIUDADES[ciudad]["nombre"]
         entrada = entrada_apify(ciudad)
         previo = estado.get(ciudad)
-        if previo and previo.get("entrada") == entrada:
+        cuenta = cuentas.por_id(previo.get("cuenta")) if previo and previo.get("cuenta") else None
+        if previo and previo.get("entrada") == entrada and (cuenta or not previo.get("cuenta")):
+            api = (cuenta or cuentas.cuentas[0])["api"]
             run_id = previo["run_id"]
             print(f"\n{nombre}: retomo la corrida que ya estaba en marcha ({run_id}).")
         else:
-            print(f"\n{nombre}: arrancando en Apify...")
+            cuenta = cuentas.para(costo_ciudad() * 1.1)
+            if not cuenta:
+                sys.exit(f"\n{nombre}: ninguna cuenta de Apify tiene crédito para esta ciudad "
+                         f"(USD {costo_ciudad() * 1.1:.2f}). Lo ya descargado quedó guardado.")
+            api = cuenta["api"]
+            print(f"\n{nombre}: arrancando en Apify (cuenta {cuenta['n']})...")
             run = api.arrancar(C.ACTOR_MAPS, entrada, costo_ciudad() * 1.1)
             run_id = run["id"]
-            estado[ciudad] = {"run_id": run_id, "entrada": entrada}
+            estado[ciudad] = {"run_id": run_id, "entrada": entrada, "cuenta": cuenta["id"]}
             guardar_json(ESTADO, estado)
 
         inicio = time.time()
@@ -218,7 +247,7 @@ def cmd_descargar(confirmar=True):
             conteo[it.get("searchString")] = conteo.get(it.get("searchString"), 0) + 1
         print(f"  {nombre}: {len(items)} negocios ({run['status']}).")
         cortos = [r["nombre"] for r in C.RUBROS.values()
-                  if conteo.get(r["busqueda"], 0) < C.NEGOCIOS_POR_BUSQUEDA // 2]
+                  if conteo.get(r["busqueda"], 0) < NEGOCIOS_POR_BUSQUEDA // 2]
         if cortos:
             print(f"  Ojo: pocos resultados en {', '.join(cortos)}.")
         if not completa:
@@ -231,13 +260,13 @@ def cmd_descargar(confirmar=True):
 # ---------------------------------------------------------------------------
 def cargar_crudo():
     crudo = {}
-    for ciudad in C.CIUDADES:
+    for ciudad in CIUDADES:
         p = CRUDO / f"{ciudad}.json"
         if p.exists():
             crudo[ciudad] = leer_json(p, {})
     if not crudo:
         sys.exit("No hay datos descargados. Corré primero: py estudio.py descargar")
-    faltan = [C.CIUDADES[c]["nombre"] for c in C.CIUDADES if c not in crudo]
+    faltan = [CIUDADES[c]["nombre"] for c in CIUDADES if c not in crudo]
     if faltan:
         print(f"Ojo: faltan datos de {', '.join(faltan)}. El análisis sale sin esas ciudades.")
     busquedas = {r["busqueda"] for r in C.RUBROS.values()}
@@ -245,7 +274,7 @@ def cargar_crudo():
         hechas = set(b.get("entrada", {}).get("searchStringsArray", []))
         nuevas = busquedas - hechas
         if nuevas:
-            print(f"Ojo: {C.CIUDADES[c]['nombre']} se descargó sin {', '.join(sorted(nuevas))}. "
+            print(f"Ojo: {CIUDADES[c]['nombre']} se descargó sin {', '.join(sorted(nuevas))}. "
                   f"Para incluirlos, borrá datos/crudo/{c}.json y volvé a descargar.")
     return crudo
 
@@ -365,7 +394,7 @@ thead th{{background:#f0f2f8;font-size:12px;position:sticky;top:0}}
 tbody th{{text-align:left}}
 .top th,.top td:nth-child(n+2){{text-align:left}} .top td:nth-child(n+5){{white-space:normal;min-width:240px}}
 </style></head><body>
-<h1>Estudio de nichos</h1>
+<h1>Estudio de nichos{" (Argentina)" if AR else ""}</h1>
 <p>Generado el {datetime.now().strftime('%d/%m/%Y %H:%M')}. Los porcentajes se calculan sobre negocios
 independientes y abiertos del rubro. Prospecto calificado: perfil reclamado, al menos
 {C.MIN_RESENAS_MES:g} reseña por mes y {C.SIN_RESP_MIN}+ reseñas sin responder en {C.DIAS_RECIENTE} días
@@ -416,7 +445,7 @@ def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     try:
         if cmd == "estimar":
-            cmd_estimar(Apify(token()) if (os.environ.get("APIFY_TOKEN") or TOKEN.exists()) else None)
+            cmd_estimar(cuentas=cuentas_apify())
         elif cmd == "descargar":
             cmd_descargar()
         elif cmd == "emails":

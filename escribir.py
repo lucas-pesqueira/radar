@@ -324,6 +324,9 @@ def escribir(gmail=None, dia=None, prueba=False, ia=None):
 
 
 def main():
+    if C.PAIS == "ar":
+        sys.exit("RADAR_PAIS=ar es solo para la prospección de Argentina: la campaña de EEUU no corre así.\n"
+                 "Sacala con: Remove-Item Env:RADAR_PAIS")
     prueba = "--prueba" in sys.argv
     gmail = None
     ia = None

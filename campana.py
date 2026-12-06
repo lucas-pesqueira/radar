@@ -1029,6 +1029,9 @@ MARCAS = {"respondio": "respondió", "respondió": "respondió", "baja": "baja",
 
 
 def main():
+    if C.PAIS == "ar":
+        sys.exit("RADAR_PAIS=ar es solo para la prospección de Argentina: la campaña de EEUU no corre así.\n"
+                 "Sacala con: Remove-Item Env:RADAR_PAIS")
     args = sys.argv[1:]
     cmd = args[0] if args else ""
     try:
